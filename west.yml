@@ -1,10 +1,68 @@
 manifest:
   version: "0.13"
 
+  ##############################################
+  # External dependencies
+  ##############################################
+
   projects:
+
+    ##############################################
+    # Zephyr RTOS
+    ##############################################
+
     - name: zephyr
-      url: https://github.com/zephyrproject-rtos/zephyr
+      url: https://github.com/zephyrproject-rtos/zephyr.git
       revision: v4.3.0
+      import: true
+
+
+
+    ##############################################
+    # STM32 Sensor Node
+    ##############################################
+
+    - name: stm32-sensor-node
+      url: https://github.com/hanifeee535/stm32-sensor-node.git
+      revision: main
+      path: stm32-sensor-node
+      groups:
+        - firmware
+        - stm32
+
+
+
+    ##############################################
+    # ESP32 Connectivity
+    ##############################################
+
+    - name: esp32-connectivity
+      url: https://github.com/hanifeee535/esp32-connectivity.git
+      revision: main
+      path: esp32-connectivity
+      groups:
+        - firmware
+        - connectivity
+
+
+
+    ##############################################
+    # Rock5T Edge AI
+    ##############################################
+
+    - name: rock5t-edge-platform
+      url: https://github.com/hanifeee535/rock5t-edge-platform.git
+      revision: main
+      path: rock5t-edge-platform
+      groups:
+        - linux
+        - edge-ai
+
+
+
+  ##############################################
+  # Manifest repository
+  ##############################################
 
   self:
     path: edge-ai-platform-manifest

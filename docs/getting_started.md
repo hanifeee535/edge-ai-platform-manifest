@@ -1,269 +1,395 @@
-# Getting Started — Edge AI Multi sensor analyzer
+# Getting Started — Edge AI Multi Sensor Analyzer Platform
+
+## 1. Project Overview
+
+This project follows an industrial embedded software development model based on:
+
+* Multiple independently versioned repositories
+* Repository ownership by domain team
+* Continuous Integration (CI) per repository
+* A manifest repository for system integration and release management
+
+The platform consists of three independent embedded domains, tied together by one integration repository:
+
+```
+                    Edge AI Multi Sensor Analyzer
+
+                              |
+        -------------------------------------------------
+        |                       |                       |
+        |                       |                       |
+   STM32 Sensor Node       ESP32 Connectivity      Rock5T Edge AI
+   Real-time firmware     Wireless gateway        Linux + AI platform
+
+   Zephyr RTOS            ESP-IDF / Zephyr        Yocto Linux
+```
 
 ---
 
-## 1. What This Project Is
+## 2. Repository Architecture
 
-A multi-domain embedded project. 
-it is three independently-versioned software components, integrated by a manifest:
+The project is intentionally separated into independent repositories, because each domain runs on a different toolchain, build system, and release cadence (Zephyr/C for STM32, ESP-IDF for connectivity, Yocto/Linux for the edge AI platform). Coupling them into one repository would force every sensor-firmware commit to drag the Yocto build and the ESP-IDF toolchain along with it. Each repository instead owns:
+
+* Its own Git history
+* Its own CI/CD pipeline
+* Its own release cycle
+* Its own development team
+
+| Repository                  | Responsibility                                                    
+| ---------------------------- | ------------------------------------------------------------------ 
+| `stm32-sensor-node`          | Sensor acquisition, drivers, power management, real-time control   
+| `esp32-connectivity`         | WiFi, BLE, MQTT, OTA communication                                  
+| `rock5t-edge-platform`       | Yocto Linux, AI inference, applications                             
+| `edge-ai-platform-manifest`  | System integration, dependency versions, release definition        
+
+Repository layout on the Git hosting platform:
 
 ```
-                     Edge AI Multi sensor analyzer
-                                |
-            ----------------------------------------------------
-            |                       |                          |
-        STM32 MCU                ESP32                       Rock5T
-     Real-time Sensore     Provides wireless                Linux + AI
-            Node            data transfer from
-                        sensor node to edge server
-        Zephyr RTOS          Zephyr/FreeRTOS                Yocto Linux
+GitHub
+
+├── edge-ai-platform-manifest
+│
+├── stm32-sensor-node
+│
+├── esp32-connectivity
+│
+└── rock5t-edge-platform
 ```
 
-| Domain | Repository | Role | RTOS/OS |
-|---|---|---|---|
-| Real-time control | `stm32-sensor-node` | Sensor acquisition, drivers, power management, comms protocol | Zephyr RTOS |
-| Connectivity | `esp32-connectivity` | WiFi, BLE, MQTT, gateway comms, OTA transport | ESP-IDF / Zephyr |
-| Linux + AI | `rock5t-edge-linux` | Yocto image, kernel/device tree, AI inference apps, containers | Yocto Linux |
-| Integration | `edge-ai-platform-manifest` | Declares which commit of each of the above (plus which Zephyr version) makes up a project release | — |
-
-Each domain has its own toolchain, release cadence, and CI. They are **not** developed in one repo, because they don't share a build system, a language, or a release rhythm.
+Of these four, `edge-ai-platform-manifest` is the only one a new developer clones by hand — see [Section 7](#7-environment-setup). The other three are fetched automatically once the manifest is in place.
 
 ---
 
-## 2. Workspace structure
+## 3. Workspace Concept
+
+A workspace is a local working directory that holds the manifest repository plus everything `west` fetches on its behalf. It is **not itself a Git repository**, and it is **not a shared or prescribed location** — its name and path are each developer's own local choice. This document uses `edge-ai-workspace/` as an example name only; any name and any location on disk works identically.
 
 ```
-~/edge-ai-workspace                 <- disposable, machine-local, NOT itself a git repo
-├── .west/                          <- west's bookkeeping (config, manifest pointer)
-├── edge-ai-platform-manifest/      <- git repo: west.yml + docs/hardware/scripts/test
-├── stm32-sensor-node/              <- git repo: Zephyr application
-├── esp32-connectivity/             <- git repo: connectivity firmware
-├── rock5t-edge-linux/              <- git repo: Yocto/Linux layer
-└── zephyr/                         <- pulled in by `west update`, per west.yml's pinned revision
+edge-ai-workspace/            <- example name — choose any directory
+
+├── .west/
+│
+├── edge-ai-platform-manifest/
+│
+├── stm32-sensor-node/
+│
+├── esp32-connectivity/
+│
+├── rock5t-edge-platform/
+│
+└── zephyr/
 ```
 
-**The `~/edge-ai-workspace` directory can be deleted entirely and rebuilt from nothing but the manifest repo.**
+A workspace is disposable: it can be deleted and recreated at any time from nothing but the manifest repository, with no loss of anything that matters. The source of truth is always the set of Git repositories on the hosting platform, never a local workspace.
 
 ---
 
-## 3. How the Manifest Ties It Together
+## 4. Prerequisites (One-Time Machine Setup)
 
-The manifest repository does **not** contain any of the three domains' source code. Its job is purely integration: it names the exact revisions that make up a buildable project.
+The following tools are installed once per machine and shared by every workspace created on it afterward:
 
-Current manifest (`edge-ai-platform-manifest/west.yml`):
+* **West** — the multi-repository meta-tool (`pip3 install --user west`).
+* **Zephyr SDK** — compiler, linker, debugger, and flashing tools, installed to its own directory (e.g. `~/zephyr-sdk-0.17.4`) independent of any workspace.
+* **ESP-IDF**, if working on `esp32-connectivity` outside of Zephyr.
+* **Yocto build dependencies**, if working on `rock5t-edge-platform`.
+
+Zephyr's own Python dependencies (`pyelftools`, `pykwalify`, and the rest of `zephyr/scripts/requirements.txt`) are installed after the first `west update`, once the `zephyr/` directory exists — not before.
+
+---
+
+## 5. Role of the Manifest Repository
+
+The manifest repository contains no application code. Its sole responsibility is to answer one question:
+
+> What exact versions of all components create this project release?
+
+```
+Edge AI Platform v1.0
+
+stm32-sensor-node     commit abc123
+esp32-connectivity    commit def456
+rock5t-edge-platform  commit 789abc
+Zephyr                v4.3.0
+```
+
+The file `edge-ai-platform-manifest/west.yml` is the single source of truth for this composition. A version bump, an added dependency, or a new domain is always made there — never by hand-editing a checked-out dependency.
+
+---
+
+## 6. West Manifest
+
+Current manifest:
 
 ```yaml
 manifest:
   version: "0.13"
 
   projects:
+
     - name: zephyr
-      url: https://github.com/zephyrproject-rtos/zephyr
+      url: https://github.com/zephyrproject-rtos/zephyr.git
       revision: v4.3.0
+      import: true
+
+    - name: stm32-sensor-node
+      url: https://github.com/hanifeee535/stm32-sensor-node.git
+      revision: main
+      path: stm32-sensor-node
+      groups:
+        - firmware
+        - stm32
+
+    - name: esp32-connectivity
+      url: https://github.com/hanifeee535/esp32-connectivity.git
+      revision: main
+      path: esp32-connectivity
+      groups:
+        - firmware
+        - connectivity
+
+    - name: rock5t-edge-platform
+      url: https://github.com/hanifeee535/rock5t-edge-platform.git
+      revision: main
+      path: rock5t-edge-platform
+      groups:
+        - linux
+        - edge-ai
 
   self:
     path: edge-ai-platform-manifest
 ```
 
-Today this pins Zephyr `v4.3.0`. As the project matures, `west.yml` is where pinned revisions for `stm32-sensor-node`, `esp32-connectivity`, and any shared modules get added, so that a full project release reads like:
+Every repository a developer will ever need — `zephyr`, `stm32-sensor-node`, `esp32-connectivity`, `rock5t-edge-platform` — is declared here, by URL and pinned revision. Nobody needs to know or type these URLs by hand; `west update` reads this file and does the fetching.
 
-```
-Edge AI Device v1.0
-  stm32-sensor-node : 5ab21d
-  esp32-connectivity: 8dc91f
-  rock5t-edge-linux : 91ef22
-  zephyr            : v4.3.0
-```
+`import: true` on the `zephyr` entry additionally pulls in Zephyr's own default module set (all upstream HALs, `mbedtls`, `mcuboot`, `trusted-firmware-a`, and the rest of `zephyr/west.yml`'s dependencies) — not just the subset this platform uses. This is expected: it is a one-time, several-gigabyte download on a fresh workspace, not a sign of misconfiguration.
 
-**A dependency version bump is made in `west.yml`, not by hand-editing files inside `zephyr/`.** The manifest is the single source of truth for what version of what makes up the build.
-
-The `edge-ai-platform-manifest/` repo also owns:
-
-- `docs/` — architecture and process documentation (this file lives here)
-- `hardware/` — schematics, board bring-up notes, pinout references
-- `scripts/` — cross-repo tooling (e.g. release scripts, workspace bootstrap helpers)
-- `test/` — system/integration-level tests that span more than one domain
-- `.github/workflows/` — CI for the manifest/release pipeline itself
+> **Current known gap:** `stm32-sensor-node`, `esp32-connectivity`, and `rock5t-edge-platform` exist on GitHub but, as of this writing, contain no commits on `main`. `west update` will report `fatal: couldn't find remote ref main` for these three projects until each has an initial commit pushed. `west manifest --validate` is unaffected by this and will pass once `zephyr/` and its imported modules are present — validation only requires the manifest to resolve, not every project to be checked out with real content.
 
 ---
 
-## 4. Setup
+## 7. Environment Setup
 
-### 4.1 Prerequisites (one-time, per machine)
-
-These are installed **once** on a machine and shared across every west workspace created there afterward; they are not reinstalled per project:
-
-1. **West** — the multi-repo meta-tool.
-   ```
-   pip3 install --user west
-   ```
-   Verify: `west --version` (this machine currently has v1.5.0).
-
-2. **Zephyr SDK** — compiler, linker, debugger, flashing tools. Installed independently of any workspace, e.g.:
-   ```
-   ~/zephyr-sdk-0.17.4
-   ```
-   Multiple workspaces on the same machine share one SDK install; a second copy per project is not needed.
-
-3. **Python 3 + the Zephyr Python dependencies** (`pyelftools`, `pykwalify`, etc.) — installed via `requirements.txt` inside `zephyr/` after the first `west update`, not before.
-
-On a brand-new machine, the SDK and `west` are installed first; the steps below assume both are already on `PATH`.
-
-### 4.2 Bootstrap the Workspace
+Every developer, regardless of domain, starts the same way. Only `edge-ai-platform-manifest` is cloned by hand:
 
 ```bash
-# 1. Clone the manifest — the only repository cloned by hand
-mkdir -p ~/edge-ai-workspace
-cd ~/edge-ai-workspace
-git clone <git-hosting-url>/edge-ai-platform-manifest.git
+mkdir edge-ai-workspace && cd edge-ai-workspace
 
-# 2. Point west at it
+git clone https://github.com/hanifeee535/edge-ai-platform-manifest.git
+
 west init -l edge-ai-platform-manifest
-
-# 3. Pull everything the manifest declares (this fetches zephyr/ at v4.3.0)
 west update
-
-# 4. Install Zephyr's Python dependencies (one-time per workspace)
-pip3 install --user -r zephyr/scripts/requirements.txt
 ```
 
-At the end of this, `west list` should show:
+`west update` reads `west.yml` and fetches `zephyr`, `stm32-sensor-node`, `esp32-connectivity`, and `rock5t-edge-platform` at their pinned revisions. The result:
 
 ```
-manifest     edge-ai-platform-manifest    HEAD
-zephyr       zephyr                       v4.3.0
+edge-ai-workspace/
+├── edge-ai-platform-manifest/
+├── zephyr/
+├── stm32-sensor-node/
+├── esp32-connectivity/
+└── rock5t-edge-platform/
 ```
 
-
-> **Note on this specific workspace:** the three project repositories (`stm32-sensor-node`, `esp32-connectivity`, `rock5t-edge-linux`) are currently empty skeleton repos (git-initialized, no commits yet, no remote configured). They are not yet declared as `projects:` in `west.yml`. Until a repository has real content and a remote, it is referenced directly by path when work is done on it; once it is ready to be pinned into project releases, it is added to `west.yml` under `projects:` following the same pattern as the `zephyr` entry.
-
-### 4.3 Sanity-Check the Toolchain
+A developer working on a single domain does not need all three product repositories, or Zephyr's full module set, on disk. Each project in `west.yml` carries a `groups:` tag (`stm32`, `connectivity`, `linux`), and the fetch can be scoped to just the projects needed by naming them explicitly:
 
 ```bash
-west build -p always -b <board_name> stm32-sensor-node   # once stm32-sensor-node has an app + boards/
+west update zephyr stm32-sensor-node     # STM32-only work
+west update esp32-connectivity           # connectivity-only work
 ```
 
-A missing-board-or-app error at this stage indicates the repository has not been populated yet (see the note above); it does not indicate a broken environment.
+The remaining, un-fetched repositories can be added later with the same command — nothing about the workspace needs to be recreated to do so.
 
 ---
 
-## 5. Day-to-Day Development Workflow
+## 8. Domain Development Workflows
 
-The repository touched matches the domain being changed. A normal change rarely touches more than one repository.
+The following assumes [Section 7](#7-environment-setup) has already been run and the relevant repository is present on disk.
 
-### Working on real-time firmware (STM32)
+### 8.1 STM32 Firmware Developer
 
 ```bash
-cd ~/edge-ai-workspace/stm32-sensor-node
-# edit code
-west build -b <board> .
+cd edge-ai-workspace/stm32-sensor-node
+
+west build -b <board>
 west flash
-git add -A && git commit -m "..."
-git push
+west debug
 ```
 
-### Working on connectivity firmware (ESP32)
+Commit:
 
 ```bash
-cd ~/edge-ai-workspace/esp32-connectivity
-# edit code, build with idf.py or west depending on the app's toolchain
-git add -A && git commit -m "..."
+git add .
+git commit -m "Add temperature sensor driver"
 git push
 ```
 
-### Working on the Linux/AI platform (Rock5T)
+`esp32-connectivity` and `rock5t-edge-platform` are not modified from this repository.
+
+### 8.2 ESP32 Connectivity Developer
 
 ```bash
-cd ~/edge-ai-workspace/rock5t-edge-linux
-# edit Yocto layers / recipes / AI application code
-git add -A && git commit -m "..."
+cd edge-ai-workspace/esp32-connectivity
+
+idf.py build
+idf.py flash
+```
+
+Development environment: ESP-IDF, or Zephyr where the application is built on Zephyr.
+
+Commit:
+
+```bash
+git add .
+git commit -m "Implement MQTT transport"
 git push
 ```
 
-### Practices to Avoid
+### 8.3 Rock5T Edge AI Developer
 
-- Editing inside `zephyr/` directly. A required Zephyr change is handled as an upstream contribution or a tracked fork revision in `west.yml`, not a local hand-edit.
-- Committing build output (`build/`, `*.hex`, `*.bin`) — see [Section 8](#8-rules-that-must-not-be-broken).
-- Treating `~/edge-ai-workspace` as backup. State that exists only locally is considered not to exist.
+```bash
+cd edge-ai-workspace/rock5t-edge-platform
 
-Each push to a repository triggers that repository's own CI; manually rebuilding the other domains to validate a change is not required.
+bitbake <image-name>
+```
+
+Development covers Yocto build configuration, kernel configuration, device tree, AI application code, and container deployment.
+
+Commit:
+
+```bash
+git add .
+git commit -m "Add AI inference pipeline"
+git push
+```
 
 ---
 
-## 6. Continuous Integration
+## 9. Integration and Release Workflow
 
-Each project repository owns its own CI pipeline — there is no single monolithic build. A typical pipeline (e.g. for `stm32-sensor-node`) looks like:
+The integration engineer maintains `edge-ai-platform-manifest` and is the one role that routinely runs a full, unscoped `west update` — every other repository, at every pinned revision, checked out at once. The responsibility is to verify one thing: does this exact combination of pinned versions build and run as a working product?
+
+A release is created by the manifest, not by any single domain repository:
 
 ```
-git push
+Edge AI Platform Release v1.0
+
+Manifest:
+
+stm32-sensor-node      v1.2.0
+esp32-connectivity     v1.0.5
+rock5t-edge-platform   v2.1.0
+Zephyr                 v4.3.0
+```
+
+To cut it: each domain repository tags its own stable commit, `west.yml` is updated to pin those exact revisions, and the manifest repository itself is tagged (`edge-ai-platform-manifest v1.0`). Anyone reproduces the exact system afterward with:
+
+```bash
+git checkout v1.0
+west update
+```
+
+If that sequence does not reproduce an identical, buildable system, something in the workflow was done wrong — usually an uncommitted local change, or a floating branch reference left in `west.yml` instead of a pinned commit or tag.
+
+---
+
+## 10. Continuous Integration Model
+
+Each repository owns its own CI pipeline. There is no single monolithic build.
+
+**STM32 CI**
+
+```
+Git Push
    |
-Checkout code
-   |
-Install Zephyr environment (west update, SDK)
+Install Zephyr SDK
    |
 west build
    |
 Run tests
    |
-Generate firmware artifact  ->  stm32_sensor_node.hex
+Generate firmware artifact
 ```
 
-The manifest repository's own CI (`edge-ai-platform-manifest/.github/workflows/`) is different in kind: instead of building firmware, it validates that `west.yml` is well-formed and that the pinned revisions actually resolve — it's the integration/release gate, not a firmware build.
-
-A CI failure is fixed in the repository whose CI failed. A red pipeline in `stm32-sensor-node` is never fixed by editing the manifest.
-
----
-
-## 7. Releases
-
-A project release is a statement made by the manifest, not by any single domain repo:
+**ESP32 CI**
 
 ```
-Release: Edge AI Device v1.0
-
-stm32-sensor-node : v1.2.3
-esp32-connectivity: v2.0.1
-rock5t-edge-linux : v3.4.0
-zephyr            : v4.3.0
+Git Push
+   |
+Install ESP-IDF
+   |
+Build firmware
+   |
+Run tests
 ```
 
-To cut a release: each domain repo tags/stabilizes its own commit, then the manifest's `west.yml` is updated to point at those exact revisions and the manifest itself is tagged. Anyone — a CI system or a new hire months later — can reproduce that exact project by cloning the manifest at that tag and running `west update`. If a release cannot be reproduced this way, something in the workflow was done wrong (usually: an uncommitted local change, or a floating branch reference instead of a pinned commit/tag in `west.yml`).
+**Rock5T CI**
+
+```
+Git Push
+   |
+Build Yocto image
+   |
+Build AI applications
+   |
+Generate release artifacts
+```
+
+A CI failure is fixed in the repository whose pipeline failed — never by editing the manifest.
 
 ---
 
-## 8. Rules That Must Not Be Broken
+## 11. Rules
 
-**Rule 1 — Generated files are never committed.**
-`build/`, `*.hex`, `*.bin`, and similar artifacts do not belong in any repository. They are added to `.gitignore` in each project repo if not already present.
+**Rule 1 — `zephyr/` is never edited directly.**
+A required Zephyr modification is handled as an upstream contribution, a fork, or a patch repository — not a local edit that the next `west update` would silently overwrite.
 
-**Rule 2 — External dependencies are never hand-modified.**
-Nothing under `zephyr/` or a future `modules/` directory is edited directly. A required upstream Zephyr change is handled as a pinned-fork or patch-via-manifest decision, not a local edit that `west update` would silently overwrite anyway.
+**Rule 2 — Generated files are never committed.**
+`build/`, `*.hex`, `*.bin`, `*.elf`, `*.o`, and similar artifacts do not belong in any repository.
 
-**Rule 3 — Every release must be reproducible from source control alone.**
-Deleting `~/edge-ai-workspace`, re-running the four bootstrap commands in [4.2](#42-bootstrap-the-workspace), and rebuilding should produce an identical, buildable project. Any deviation indicates the workspace (or a repository) has drifted from what is committed; that is treated as a bug to fix immediately, not a quirk to work around.
+**Rule 3 — The workspace is disposable.**
+`rm -rf` on the workspace directory is a valid, safe operation regardless of its name or location, because everything of value exists in Git.
 
-**Rule 4 — The workspace is disposable; the repos are not.**
-Local, uncommitted state in `~/edge-ai-workspace` is never treated as the record of truth. If it is not pushed, it does not exist from the project's point of view.
+**Rule 4 — Local, unpushed state does not count.**
+Anything not committed, pushed, and — for a release — tagged is treated as not existing.
 
----
-
-## 9. Where This Goes Next
-
-The multi-repo + manifest model is intentionally built to absorb new hardware/software domains without restructuring anything already in place — for example a camera module, an AI model-runtime component, a cloud service, a companion mobile app, or additional gateway firmware would each become their own repository and a new `projects:` entry in `west.yml`, following exactly the pattern `zephyr` follows today.
-
-When it is unclear whether a new domain belongs in its own repository or inside an existing one, the test is: *does it have its own toolchain, its own release cadence, or its own test strategy?* A yes to any of those indicates a new repository is warranted.
+**Rule 5 — Credentials are never stored inside the workspace.**
+Access tokens are not kept as plaintext files inside the workspace directory or any repository. Use a Git credential helper or SSH keys instead; a stray token file sitting next to cloned repositories is a leak waiting to happen, not a convenience.
 
 ---
 
-## 10. Quick Reference
+## 12. Adding a New Domain
 
-| Goal | Action |
-|---|---|
-| Set up a new machine | Install `west` + Zephyr SDK, then §4.2 bootstrap |
-| Rebuild the workspace from scratch | `rm -rf ~/edge-ai-workspace` then §4.2 again |
-| Change STM32 firmware | Edit in `stm32-sensor-node/`, `west build`/`west flash` |
-| Change connectivity firmware | Edit in `esp32-connectivity/` |
-| Change the Linux/AI image | Edit in `rock5t-edge-linux/` |
-| Bump the Zephyr version | Edit `revision:` in `edge-ai-platform-manifest/west.yml`, then `west update` |
-| Add a new hardware/software domain | New repo + new `projects:` entry in `west.yml` |
-| Cut a project release | Pin each domain's commit/tag in `west.yml`, tag the manifest |
+Future components — a camera module, a mobile app, a cloud service, an AI model library — are added the same way, without restructuring anything already in place:
+
+1. Create the new repository.
+2. Add its CI pipeline.
+3. Add an entry for it under `projects:` in `west.yml`.
+4. Pin its version.
+5. Release it through the manifest.
+
+---
+
+## 13. Final Architecture
+
+```
+                 Integration Team
+
+                       |
+                       |
+        edge-ai-platform-manifest
+
+                       |
+       --------------------------------
+       |              |               |
+ STM32 Team       ESP32 Team      Linux Team
+ stm32 repo       esp32 repo      rock5t repo
+
+       |              |               |
+       CI             CI              CI
+       --------------------------------
+
+              Project Release
+              Manifest Tag
+```
+
